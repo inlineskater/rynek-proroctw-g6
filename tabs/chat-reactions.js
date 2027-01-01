@@ -40,11 +40,6 @@ const CHAT_ANNOUNCEMENTS = {
     tab: 'coinpusher',
     cta: '🎰 Zagraj teraz',
   },
-  'glos-biura': {
-    title: '🗳️ Głos Biura — pomysły i polowanie na błędy (zakończone)',
-    text: 'Głos Biura został zamknięty 1.01.2027. Dziękujemy za pomysły i zgłoszenia!',
-    images: [],
-  },
 };
 let chatFxAdminIds = null;          // Set of admin profile ids, fetched once
 let chatFxAdminLoading = null;
