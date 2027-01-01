@@ -15,6 +15,44 @@
 --
 -- Idempotent: safe to re-run. Run after the game/farm/canvas SQL files.
 
+-- ── Coin reasons that are NOT the player doing something ────────────────────
+-- Paid or charged by a cron job, an admin or another player's action. They used
+-- to count as activity, so someone who had not opened the game for months was
+-- „active" every morning thanks to daily interest — and took a share of the
+-- land-tax and Bank limits. Needed for history and for payouts landing on a day
+-- the player was online. ⚠️ A new automatic payout or charge belongs in it.
+CREATE OR REPLACE FUNCTION public.coin_reason_is_passive(p_reason text)
+RETURNS boolean LANGUAGE sql IMMUTABLE AS $r$
+  SELECT COALESCE(p_reason IN (
+    'daily_interest',
+    'bank_bond_coupon', 'bank_bond_redeem', 'bank_deposit_close', 'bank_deposit_interest',
+    'bank_share_dividend', 'bank_share_buyback',
+    'farm_land_tax_pay', 'farm_land_tax_autopay', 'farm_seasonal_rank_award',
+    'marketplace_sale', 'marketplace_outbid_refund', 'hero_auction_outbid_refund',
+    'football_win', 'football_refund', 'football_correction',
+    'lottery_prize', 'lottery_dividend',
+    'community_idea_reward', 'community_bug_reward', 'community_abuse_fine',
+    'admin_adjustment', 'admin_grant', 'canvas_pixel_adjustment'
+  ), false)
+$r$;
+
+-- ── Days a player really had the game on screen ─────────────────────────────
+-- Written by chat_heartbeat() (chat-presence-quiet.sql), which only beats while
+-- the page is visible. From 2027-01-01, the day 🤖 Auto shipped, an event
+-- counts only on such a day: Auto and cron jobs write ledger rows too. Earlier
+-- days had no Auto and no record, so their events count as before.
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS last_active_at timestamptz;  -- owned by last-active.sql
+CREATE TABLE IF NOT EXISTS public.player_online_days (
+  user_id uuid NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+  day     date NOT NULL,
+  PRIMARY KEY (user_id, day)
+);
+ALTER TABLE public.player_online_days ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.player_online_days FROM PUBLIC, anon, authenticated;
+INSERT INTO public.player_online_days (user_id, day)
+SELECT user_id, (last_seen AT TIME ZONE 'Europe/Warsaw')::date FROM public.chat_presence
+ON CONFLICT DO NOTHING;
+
 CREATE OR REPLACE FUNCTION public.player_activity_stats()
 RETURNS TABLE (
   user_id        uuid,
@@ -82,16 +120,21 @@ AS $$
            CASE WHEN ct.reason LIKE 'marketplace%' THEN 'marketplace' ELSE 'farm' END,
            ct.created_at
     FROM public.coin_transactions ct
-    WHERE ct.reason LIKE 'farm%'
+    WHERE NOT public.coin_reason_is_passive(ct.reason)
+      AND (ct.reason LIKE 'farm%'
        OR ct.reason LIKE 'garden%'
        OR ct.reason LIKE 'marketplace%'
-       OR ct.reason IN ('card_levelup', 'lootbox_open', 'harvest_crop')
+       OR ct.reason IN ('card_levelup', 'lootbox_open', 'harvest_crop'))
   ),
   ev AS (
     SELECT e.user_id, e.kind, e.created_at,
            (e.created_at AT TIME ZONE 'Europe/Warsaw')::date AS day
     FROM events e
     WHERE e.user_id IS NOT NULL AND e.created_at IS NOT NULL
+      AND ((e.created_at AT TIME ZONE 'Europe/Warsaw')::date < DATE '2027-01-01'
+        OR EXISTS (SELECT 1 FROM public.player_online_days o
+                    WHERE o.user_id = e.user_id
+                      AND o.day = (e.created_at AT TIME ZONE 'Europe/Warsaw')::date))
   ),
   totals AS (
     SELECT
@@ -111,7 +154,9 @@ AS $$
     GROUP BY user_id
   ),
   days AS (
-    SELECT DISTINCT user_id, day FROM ev
+    SELECT user_id, day FROM ev
+    UNION
+    SELECT user_id, day FROM public.player_online_days
   ),
   -- Classic gaps-and-islands: consecutive days share (day - row_number).
   islands AS (
@@ -148,7 +193,7 @@ AS $$
   SELECT
     p.id AS user_id,
     p.nick,
-    t.last_active_at,
+    COALESCE(p.last_active_at, t.last_active_at) AS last_active_at,
     t.first_active_at,
     COALESCE(dc.active_days, 0)  AS active_days,
     COALESCE(s.streak_days, 0)   AS streak_days,
@@ -169,7 +214,7 @@ AS $$
   LEFT JOIN day_counts dc ON dc.user_id = p.id
   LEFT JOIN top     ON top.user_id = p.id
   WHERE COALESCE(p.is_admin, false) = false
-  ORDER BY t.last_active_at DESC NULLS LAST;
+  ORDER BY COALESCE(p.last_active_at, t.last_active_at) DESC NULLS LAST;
 $$;
 
 -- `anon` must be named explicitly: Supabase's ALTER DEFAULT PRIVILEGES grants it

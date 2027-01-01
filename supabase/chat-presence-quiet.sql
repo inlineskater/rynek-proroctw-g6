@@ -91,6 +91,18 @@ BEGIN
   VALUES (v_user, now())
   ON CONFLICT (user_id) DO UPDATE SET last_seen = now();
 
+  -- (1b) The page is on screen: that IS activity (profiles.last_active_at drives
+  -- the land-tax share, Bank limits and loan median). At most one profiles write
+  -- per 5 min; SKIP LOCKED so a beat never waits on a payout.
+  UPDATE public.profiles SET last_active_at = now()
+   WHERE id IN (SELECT q.id FROM public.profiles q
+                 WHERE q.id = v_user
+                   AND (q.last_active_at IS NULL OR q.last_active_at < now() - interval '5 minutes')
+                 FOR UPDATE SKIP LOCKED);
+  INSERT INTO public.player_online_days (user_id, day)
+  VALUES (v_user, (now() AT TIME ZONE 'Europe/Warsaw')::date)
+  ON CONFLICT DO NOTHING;
+
   -- (2) Presence row. The ON CONFLICT ... WHERE makes the UPDATE conditional:
   -- when I am already online this writes NO row, so it emits no WAL and no
   -- realtime message. Only a real offline->online flip (or a first-ever INSERT)

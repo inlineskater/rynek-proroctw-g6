@@ -932,7 +932,7 @@ function bankStatementPage(panel) {
 function bankRppPage(panel) {
   const L = bankState.limits;
   const c = bqCard('🏛️', 'Rada Polityki Pieniężnej G6',
-    'Codziennie rano RPP sprawdza, jak szybko w grze przybywa monet, i ustala limity Banku. Gdy inflacja rośnie — przykręca, gdy spada — luzuje. Komunikat trafia też na czat.');
+    'Codziennie rano RPP sprawdza, jak szybko w grze przybywa monet, i ustala limity Banku. Gdy inflacja rośnie — przykręca, gdy spada — luzuje.');
   if (L) {
     const h = Math.max(0, Math.min(100, Number(L.health_bps) / 100));
     const ns = 'http://www.w3.org/2000/svg';

@@ -438,7 +438,7 @@ REVOKE ALL ON FUNCTION public.bank_ensure_bond_series() FROM PUBLIC, anon, authe
 --   1. cash_supply     — non-admin coins in circulation
 --   2. net_mint_day    — the whole economy's mint minus burn over 30 days,
 --                        per day, casino included
---   3. participants    — non-admin players with any ledger activity in 14 days
+--   3. participants    — non-admin players active in 14 days (profiles.last_active_at)
 --
 -- ── The formula ────────────────────────────────────────────────────────────
 --
@@ -630,10 +630,12 @@ BEGIN
   v_net := public.bank_net_mint_per_day();
   v_signet := public.bank_interest_draw();
 
-  SELECT GREATEST(1, count(DISTINCT user_id))::integer INTO v_players
-    FROM public.coin_transactions
-   WHERE created_at > now() - interval '14 days'
-     AND user_id IN (SELECT id FROM public.profiles WHERE NOT COALESCE(is_admin, false));
+  -- last_active_at, not „has a ledger row": daily interest writes one for people
+  -- who are long gone, and each of them shrank everybody else's limits.
+  SELECT GREATEST(1, count(*))::integer INTO v_players
+    FROM public.profiles
+   WHERE NOT COALESCE(is_admin, false)
+     AND last_active_at > now() - interval '14 days';
 
   v_infl := GREATEST(0, v_net::numeric / v_supply) * 10000;    -- bps
   v_health := LEAST(1.0, GREATEST(c_min_health, c_target_bps / (c_target_bps + v_infl)));

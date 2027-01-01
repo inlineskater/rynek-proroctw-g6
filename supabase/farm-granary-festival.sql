@@ -48,7 +48,7 @@ CREATE TABLE IF NOT EXISTS public.farm_festivals (
   n          integer PRIMARY KEY,          -- 1st, 2nd, … filled bar
   starts_at  timestamptz NOT NULL,
   ends_at    timestamptz NOT NULL,
-  donors     text,                         -- who filled this bar, for the UI/chat
+  donors     text,                         -- who filled this bar, for the UI
   created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS farm_festivals_ends_idx ON public.farm_festivals (ends_at DESC);
@@ -85,7 +85,6 @@ DECLARE
   v_start   timestamptz;
   v_end     timestamptz;
   v_donors  text;
-  v_admin   uuid;
   v_made    integer := 0;
 BEGIN
   PERFORM pg_advisory_xact_lock(hashtext('farm_festival_tick'));
@@ -115,18 +114,6 @@ BEGIN
     VALUES (v_n + 1, v_start, v_end, v_donors);
     v_made := v_made + 1;
 
-    SELECT id INTO v_admin FROM public.profiles WHERE is_admin ORDER BY created_at LIMIT 1;
-    IF v_admin IS NOT NULL THEN
-      INSERT INTO public.chat_messages (sender_id, recipient_id, sender_nick, body)
-      VALUES (v_admin, NULL, '🌾 Ogródek', left(
-        '🎪 Spichlerz pełny! ' ||
-        CASE WHEN v_start <= now() + interval '1 minute'
-             THEN 'Festyn plonów trwa do ' || to_char(v_end AT TIME ZONE 'Europe/Warsaw', 'DD.MM HH24:MI')
-             ELSE 'Kolejny Festyn plonów od ' || to_char(v_start AT TIME ZONE 'Europe/Warsaw', 'DD.MM HH24:MI')
-                  || ' do ' || to_char(v_end AT TIME ZONE 'Europe/Warsaw', 'DD.MM HH24:MI') END ||
-        ': +' || round(public.farm_festival_bonus() * 100) || '% do każdego zbioru dla wszystkich.' ||
-        COALESCE(' Dzięki: ' || v_donors || '!', ''), 1000));
-    END IF;
   END LOOP;
 
   RETURN v_made;

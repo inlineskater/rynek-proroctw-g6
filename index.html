@@ -14944,10 +14944,8 @@ let sideSeen = {};                          // user_id → last time the app was
 // only people on the list — so the header always agrees with the green dots.
 function sideIsOnline(id) { return id === me?.id || chatOnline.has(id); }
 function sideOnlineCount() { return sidePeople.filter(p => sideIsOnline(p.id)).length; }
-// When a player was last really here. NOT profiles.last_active_at, except for
-// someone who predates the chat: that column is also stamped by automatic
-// payouts (daily interest, bond coupons), which showed people gone for months
-// as „3 h temu" every morning.
+// When a player was last really here: the last heartbeat, with
+// profiles.last_active_at only for someone who predates the chat.
 function sideWhen(p) { return sideIsOnline(p.id) ? 'teraz' : p.lastAt ? relTime(p.lastAt) : '—'; }
 
 // The one roster loader: it owns sidePeople (everyone, for the Biuro list) AND

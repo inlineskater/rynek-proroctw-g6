@@ -1,5 +1,5 @@
 -- ════════════════════════════════════════════════════════════════════════════
---  Bank G6: 🏛️ Rada Polityki Pieniężnej G6 — daily chat communiqué  (2026-10-23)
+--  Bank G6: 🏛️ Rada Polityki Pieniężnej G6 — daily communiqué  (2026-10-23)
 -- ════════════════════════════════════════════════════════════════════════════
 --  Run after bank.sql, anti-inflation.sql, bank-loans.sql and chat.sql.
 --  Idempotent; supersedes nothing.
@@ -7,13 +7,12 @@
 --  Every limit in the Bank is already recomputed once a Warsaw day from measured
 --  data (bank_ensure_limits → bank_limits) and the farm's NPC buyer rolls its
 --  demand twice a day (farm_market_pressure). Nobody saw those decisions unless
---  they opened the „Limity i budżet" tab. Now the „RPP G6" announces them in the
---  office chat at 09:00 Warsaw: inflation, economy health, today's caps against
+--  they opened the „Limity i budżet" tab. „RPP G6" writes them up at 09:00 Warsaw
+--  for the Bank's 🏛️ RPP page (the chat post was removed 2027-01-01): inflation, economy health, today's caps against
 --  yesterday's, the NPC buyer's rate and who can take a Kredyt.
 --
 --  One note per Warsaw date (bank_rpp_notes PK); cron hourly at minute 12,
---  gated on Warsaw hour 9 so it is right across DST. Posted as the admin
---  profile with sender_nick „🏛️ RPP G6". Pure read + one chat row: no coins.
+--  gated on Warsaw hour 9 so it is right across DST. No coins.
 -- ════════════════════════════════════════════════════════════════════════════
 
 CREATE TABLE IF NOT EXISTS public.bank_rpp_notes (
@@ -51,7 +50,6 @@ DECLARE
   v_median numeric;
   v_mood   text;
   v_body   text;
-  v_admin  uuid;
 BEGIN
   IF NOT p_force AND EXTRACT(HOUR FROM now() AT TIME ZONE 'Europe/Warsaw')::int <> 9 THEN
     RETURN json_build_object('ok', true, 'skipped', 'not_9_warsaw');
@@ -92,11 +90,6 @@ BEGIN
        ELSE '' END;
 
   INSERT INTO public.bank_rpp_notes (note_date, body) VALUES (v_today, v_body);
-  SELECT id INTO v_admin FROM public.profiles WHERE is_admin ORDER BY created_at LIMIT 1;
-  IF v_admin IS NOT NULL THEN
-    INSERT INTO public.chat_messages (sender_id, recipient_id, sender_nick, body)
-    VALUES (v_admin, NULL, '🏛️ RPP G6', left(v_body, 1000));
-  END IF;
   RETURN json_build_object('ok', true, 'body', v_body);
 END;
 $fn$;

@@ -90,8 +90,8 @@ function fevEnsureRealtime() {
     .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'farm_world_events' }, payload => {
       fevLast = payload.new;
       fevRenderBanner();
-      // Only animate for someone looking at the board; everyone else gets it
-      // from the chat and sees it the next time they open the farm.
+      // Only animate for someone looking at the board; everyone else sees it
+      // the next time they open the farm.
       if (activeTab === 'farm' && document.visibilityState === 'visible') setTimeout(() => fevPlay(fevLast), 900);
     })
     .subscribe();

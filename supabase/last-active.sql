@@ -61,6 +61,13 @@ BEGIN
   IF v_user IS NULL THEN
     RETURN NULL;                      -- house/bot rows (filler seats, poker bots)
   END IF;
+  -- Only someone with the game on screen right now counts as active. Cron
+  -- payouts, another player's purchase and 🤖 Auto in a background tab all write
+  -- rows too; the heartbeat beats only while the page is visible, every 25 s.
+  IF NOT EXISTS (SELECT 1 FROM public.chat_presence_beats b
+                  WHERE b.user_id = v_user AND b.last_seen > now() - interval '90 seconds') THEN
+    RETURN NULL;
+  END IF;
   v_ts := COALESCE(NULLIF(j->>TG_ARGV[0], '')::timestamptz, now());
 
   UPDATE public.profiles p
@@ -207,3 +214,12 @@ BEGIN
   END IF;
 END;
 $$;
+
+-- ── Align with real presence (2027-01-01) ──────────────────────────────────
+-- Automatic payouts used to stamp this column. „Active" now means „had the game
+-- open", so it is the last beat we saw. Safe to re-run.
+UPDATE public.profiles p
+   SET last_active_at = c.last_seen
+  FROM public.chat_presence c
+ WHERE c.user_id = p.id AND NOT c.online
+   AND p.last_active_at IS DISTINCT FROM c.last_seen;

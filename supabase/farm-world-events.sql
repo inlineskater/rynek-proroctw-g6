@@ -1,11 +1,11 @@
 -- ════════════════════════════════════════════════════════════════════════════
 --  🌪️ Random farm events  (2026-10-23)
 -- ════════════════════════════════════════════════════════════════════════════
---  Run after farm-neighbours.sql (farm_is_protected) and chat.sql. Idempotent.
+--  Run after farm-neighbours.sql (farm_is_protected). Idempotent.
 --  Supersedes nothing.
 --
 --  Owner's brief: random, "not every day and not rare", epic and impactful,
---  animated on the board, and announced in the office chat.
+--  and animated on the board (the chat post was removed 2027-01-01).
 --
 --  ── Rhythm ─────────────────────────────────────────────────────────────────
 --  Once a Warsaw day farm_world_event_plan() rolls whether today gets an event:
@@ -37,8 +37,7 @@
 --  ── Announcing ─────────────────────────────────────────────────────────────
 --  A fired event is one row in farm_world_events (public SELECT, realtime): the
 --  client plays the full-screen animation for anyone on the farm and shows an
---  aftermath banner with a replay for 3 h. The chat gets one message from
---  „🌾 Ogródek" (sent as the admin profile) naming who was hit or helped.
+--  aftermath banner with a replay for 3 h.
 -- ════════════════════════════════════════════════════════════════════════════
 
 -- ── Policy ──────────────────────────────────────────────────────────────────
@@ -149,7 +148,6 @@ DECLARE
   v_oy     integer;
   v_players jsonb;
   v_msg    text;
-  v_admin  uuid;
   v_id     uuid;
   v_names  text;
 BEGIN
@@ -227,11 +225,6 @@ BEGIN
   VALUES (p_kind, k.good, k.title, v_plots, v_players, v_origin, v_msg)
   RETURNING id INTO v_id;
 
-  SELECT id INTO v_admin FROM public.profiles WHERE is_admin ORDER BY created_at LIMIT 1;
-  IF v_admin IS NOT NULL THEN
-    INSERT INTO public.chat_messages (sender_id, recipient_id, sender_nick, body)
-    VALUES (v_admin, NULL, '🌾 Ogródek', left(v_msg, 1000));
-  END IF;
 
   RETURN json_build_object('ok', true, 'id', v_id, 'kind', p_kind,
                            'plots', jsonb_array_length(v_plots), 'message', v_msg);
