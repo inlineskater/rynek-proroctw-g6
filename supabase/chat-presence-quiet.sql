@@ -34,9 +34,12 @@
 -- and subscribes to the same table. chat_heartbeat() still returns the
 -- authoritative online list, so chatReconcileOnline() keeps working unchanged.
 --
--- chat_presence.last_seen is intentionally KEPT (not dropped): it stays as the
--- fallback for any presence row that predates the beats table, and dropping a
--- column from a realtime-published table is not worth the churn.
+-- chat_presence.last_seen is „when this player was last here" (2027-01-01): every
+-- offline flip copies the final beat into it, in the same write, so it costs no
+-- extra realtime message. The Biuro list reads it instead of
+-- profiles.last_active_at, which automatic payouts (daily interest, bond
+-- coupons) also stamp — players gone for months read „3 h temu" every morning.
+-- While someone is online it only holds the time they came online.
 
 -- ── Beats table (unpublished, server-only) ─────────────────────────────────
 
@@ -101,7 +104,10 @@ BEGIN
   -- (3) Sweep abandoned (closed-tab) sessions. COALESCE keeps any pre-migration
   -- row without a beat sweepable via its own last_seen.
   UPDATE public.chat_presence p
-     SET online = false
+     SET online = false,
+         last_seen = COALESCE(
+           (SELECT b.last_seen FROM public.chat_presence_beats b WHERE b.user_id = p.user_id),
+           p.last_seen)
    WHERE p.online = true
      AND COALESCE(
            (SELECT b.last_seen FROM public.chat_presence_beats b WHERE b.user_id = p.user_id),
@@ -128,7 +134,7 @@ BEGIN
   IF v_user IS NULL THEN RETURN; END IF;
 
   UPDATE public.chat_presence
-     SET online = false
+     SET online = false, last_seen = now()
    WHERE user_id = v_user
      AND online IS DISTINCT FROM false;
 
@@ -158,7 +164,10 @@ BEGIN
       'chat_presence_sweep',
       '* * * * *',
       $job$UPDATE public.chat_presence p
-              SET online = false
+              SET online = false,
+                  last_seen = COALESCE(
+                    (SELECT b.last_seen FROM public.chat_presence_beats b WHERE b.user_id = p.user_id),
+                    p.last_seen)
             WHERE p.online = true
               AND COALESCE(
                     (SELECT b.last_seen FROM public.chat_presence_beats b WHERE b.user_id = p.user_id),
@@ -167,5 +176,14 @@ BEGIN
     );
   END IF;
 END $$;
+
+-- ── Backfill last_seen for everyone already offline ────────────────────────
+-- Only ever moves forward, so a re-run changes nothing.
+UPDATE public.chat_presence p
+   SET last_seen = b.last_seen
+  FROM public.chat_presence_beats b
+ WHERE b.user_id = p.user_id
+   AND p.online = false
+   AND b.last_seen > p.last_seen;
 
 NOTIFY pgrst, 'reload schema';

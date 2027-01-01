@@ -12,6 +12,9 @@
 //  server rule (fair share, Lvl-1 card caps, water limits, the zen arm-nonce
 //  gate) still applies and a failure stops the run where it happened.
 //
+//  🤖 Auto runs the same steps by itself while the game is open (see the Auto
+//  section below); it is off until the player switches it on.
+//
 //  index.html keeps only the TAB_MODULES entry, one withTabModule() call in
 //  renderFarmPanels() and the farmQuickSync() stub the 1s tick calls.
 
@@ -33,6 +36,8 @@
     .fq-btn .fq-n:empty { display: none; }
     .fq-btn.fq-all { background: #0f172a; border-color: #0f172a; color: #fff; }
     .fq-btn.fq-all:hover:not(:disabled) { background: #1e293b; }
+    .fq-btn.fq-auto.on { background: #16a34a; border-color: #16a34a; color: #fff; }
+    .fq-btn.fq-auto.on:hover:not(:disabled) { background: #15803d; }
     .fq-status { padding: 6px 12px; border-radius: 999px; background: rgba(15,23,42,.55); color: #fff; font-size: 12px; font-weight: 600; }
     .fq-status:empty { display: none; }
     @media (max-width: 600px) {
@@ -411,6 +416,13 @@ function fqSellNodes(rows, opts, rerender) {
 }
 
 // ── Runners ─────────────────────────────────────────────────────────────────
+// A failed step: a toast for a click; 🤖 Auto stays silent, keeps the message
+// for its window and waits before trying that step again.
+function fqFail(text) {
+  if (fqAutoStep) fqAutoBackoff(fqAutoStep, text);
+  else showToast('❌ ' + text);
+}
+
 function fqStatus(text) { if (fqRefs?.status) fqRefs.status.textContent = text || ''; }
 
 async function fqRun(fn) {
@@ -427,7 +439,7 @@ async function fqDoHarvest() {
   for (const k of keys) {
     fqStatus('🧺 Zbieram ' + (ok + 1) + '/' + keys.length + '…');
     const { x, y } = fqXY(k);
-    if (!await harvestCrop(x, y)) break;
+    if (!await harvestCrop(x, y, null, !!fqAutoStep)) { if (fqAutoStep) fqFail('Zbiór się nie udał'); break; }
     ok++;
   }
   if (ok) await scheduleFarmInventoryReconcile();
@@ -439,7 +451,7 @@ async function fqDoOrders(orders) {
   for (const o of orders) {
     fqStatus('📋 Realizuję ' + (ok + 1) + '/' + orders.length + '…');
     const { data, error } = await sb.rpc('fill_farm_order', { p_order_id: o.id });
-    if (error) { showToast('❌ ' + o.customer + ': ' + fmErr(error)); break; }
+    if (error) { fqFail(o.customer + ': ' + fmErr(error)); break; }
     if (typeof data.coins === 'number') { me.coins = data.coins; setText(headerCoins, me.coins); }
     o.mine = true;
     coins += Number(data.reward || 0);
@@ -459,7 +471,7 @@ async function fqDoSell(rows, donate) {
   for (const r of rows.filter(x => x.qty > 0)) {
     fqStatus('💰 Sprzedaję ' + farmCropIdentity(r.crop).name + '…');
     const { data, error } = await sb.rpc('sell_crop_to_npc', { p_crop_type: r.crop, p_qty: r.qty });
-    if (error) { showToast('❌ ' + fmErr(error)); break; }
+    if (error) { fqFail(fmErr(error)); break; }
     // Same bookkeeping as sellCrop() in index.html, without its per-sale reloads.
     if (typeof data.coins === 'number') { me.coins = data.coins; setText(headerCoins, me.coins); }
     const mkt = fmMarket.get(r.crop);
@@ -475,7 +487,7 @@ async function fqDoSell(rows, donate) {
     for (const r of rows.filter(x => x.rest > 0)) {
       fqStatus('🏛️ Oddaję ' + farmCropIdentity(r.crop).name + '…');
       const { data, error } = await sb.rpc('donate_crops_to_granary', { p_crop_type: r.crop, p_qty: r.rest });
-      if (error) { showToast('❌ Spichlerz: ' + fmErr(error)); break; }
+      if (error) { fqFail('Spichlerz: ' + fmErr(error)); break; }
       given += Number(data?.donated_qty || r.rest);
     }
   }
@@ -495,7 +507,7 @@ async function fqDoWater(plan) {
   for (const g of plan.zen) {
     fqStatus('💧 Podlewam ogród zen…');
     const { data, error } = await gardenWater(g.slot_index || 1);
-    if (error) { showToast('❌ ' + gardenErr(error)); break; }
+    if (error) { fqFail(gardenErr(error)); break; }
     if (typeof data.coins_earned === 'number') { me.coins += data.coins_earned; setText(headerCoins, me.coins); zenCoins += data.coins_earned; }
     zen++;
   }
@@ -503,7 +515,7 @@ async function fqDoWater(plan) {
     fqStatus('💧 Podlewam sąsiadów ' + (nb + 1) + '/' + plan.nb.length + '…');
     const { x, y } = fqXY(n.key);
     const { error } = await sb.rpc('farm_water_tile', { p_x: x, p_y: y });
-    if (error) { showToast('❌ ' + fmErr(error)); break; }
+    if (error) { fqFail(fmErr(error)); break; }
     fwFxAt(x, y, 'water');
     nb++;
   }
@@ -517,7 +529,7 @@ async function fqDoPlant(plan) {
   for (const p of plan) {
     fqStatus('🌱 Sadzę ' + (ok + 1) + '/' + plan.length + '…');
     const { x, y } = fqXY(p.key);
-    if (!await plantCrop(x, y, p.c.species, p.c.inst)) break;
+    if (!await plantCrop(x, y, p.c.species, p.c.inst, null, !!fqAutoStep)) { if (fqAutoStep) fqFail('Sadzenie się nie udało'); break; }
     ok++;
   }
   return ok;
@@ -552,6 +564,7 @@ function fqSellClick() {
   fqRun(async () => {
     const opts = { all: false, keepOrders: true, donate: false };
     let rows = [];
+    await refreshFarmFairness();   // without it the plan has no full-price limit
     const yes = await fqDialog('💰 Sprzedaj plony', rerender => {
       rows = fqSellPlan(opts);
       return fqSellNodes(rows, opts, rerender);
@@ -617,6 +630,7 @@ function fqAllClick() {
     if (typeof loadFarmOrders === 'function') { fwOrdersAt = 0; await loadFarmOrders(); }
     const o = await fqDoOrders(fqOrderPlan());
     if (o.ok) out.push('📋 +' + fmtNum(o.coins) + ' 🪙');
+    await refreshFarmFairness();
     const s = await fqDoSell(fqSellPlan({ all: false, keepOrders: true }), false);
     if (s.sold) out.push('💰 +' + fmtNum(s.gross) + ' 🪙');
     const w = await fqDoWater(fqWaterPlan());
@@ -627,6 +641,158 @@ function fqAllClick() {
   });
 }
 
+// ── 🤖 Auto ─────────────────────────────────────────────────────────────────
+// Runs the steps the player ticked, by itself, for as long as the game is open
+// in a browser — on any tab of the portal, and in a background browser tab too.
+// It is the same client-side loop a click starts: no server autopilot, so a
+// closed page does nothing. Zen watering alone also needs the page VISIBLE: the
+// garden-action gate pays 500 🪙 for a real visit, and this keeps it that way.
+// Settings are per player and per device.
+const FQ_AUTO_TICK_MS = 20000;
+const FQ_AUTO_RELOAD_MS = 5 * 60000;   // off the Ogródek tab farm_tiles realtime is ignored, so re-read
+const FQ_AUTO_SELL_MS = 30 * 60000;    // between sales with no new harvest (no one-crop trickle)
+const FQ_AUTO_BACKOFF_MS = 10 * 60000;
+const FQ_AUTO_STEPS = [
+  ['harvest', '🧺', 'Zbieraj dojrzałe rośliny', ''],
+  ['orders',  '📋', 'Realizuj zamówienia', 'gdy magazyn je pokrywa, najlepiej płatne najpierw'],
+  ['sell',    '💰', 'Sprzedawaj plony', 'tylko po pełnej cenie i to, co zgnije w 24 h; plony dla otwartych zamówień zostają'],
+  ['zen',     '💧', 'Podlewaj swój ogród zen', 'raz dziennie, gdy masz grę na ekranie'],
+  ['nb',      '🤝', 'Podlewaj rośliny sąsiadów', 'do dziennego limitu'],
+  ['plant',   '🌱', 'Sadź na wolnych działkach', ''],
+];
+let fqAutoStep = null;         // step Auto is running now; null = a person clicked
+let fqAutoRetry = {};          // step → ms before which it is not tried again
+let fqAutoErr = {};            // step → last error text
+let fqAutoLast = '';           // what the last run did
+let fqAutoLoadAt = 0, fqAutoSellAt = 0, fqAutoUser = null;
+
+function fqAutoKey() { return 'rp_fq_auto_' + (me?.id || ''); }
+function fqAutoCfg() {
+  let c = null;
+  try { c = JSON.parse(localStorage.getItem(fqAutoKey())); } catch (_e) { /* defaults below */ }
+  const steps = {};
+  FQ_AUTO_STEPS.forEach(([id]) => { steps[id] = c?.steps?.[id] !== false; });
+  return { on: c?.on === true, steps };
+}
+function fqAutoSave(cfg) {
+  try { localStorage.setItem(fqAutoKey(), JSON.stringify(cfg)); } catch (_e) { /* per-device convenience only */ }
+}
+function fqAutoBackoff(step, text) {
+  fqAutoRetry[step] = Date.now() + FQ_AUTO_BACKOFF_MS;
+  if (text) { fqAutoErr[step] = text; fqAutoLoadAt = 0; }   // our copy may be stale: re-read before the next try
+}
+
+async function fqAutoTick() {
+  if (!me || fqBusy) return;
+  if (fqAutoUser !== me.id) {
+    fqAutoUser = me.id; fqAutoRetry = {}; fqAutoErr = {}; fqAutoLast = ''; fqAutoSellAt = 0; fqAutoLoadAt = 0;
+  }
+  if (!fqAutoCfg().on) return;
+  // Never under an open window: the numbers in it would change while being read.
+  if (document.querySelector('.modal-overlay:not(.hidden)')) return;
+  // One browser tab at a time; the server would refuse the duplicates anyway.
+  if (navigator.locks) await navigator.locks.request(fqAutoKey(), { ifAvailable: true }, l => l ? fqAutoRun() : null);
+  else await fqAutoRun();
+}
+
+async function fqAutoRun() {
+  const user = me?.id;
+  if (!user || fqBusy) return;
+  const stale = Date.now() - fqAutoLoadAt > FQ_AUTO_RELOAD_MS;
+  if (activeTab !== 'farm' && !stale) return;
+  fqBusy = true;
+  const out = [];
+  try {
+    if (stale) { fqAutoLoadAt = Date.now(); await loadFarm(); }
+    const { steps } = fqAutoCfg();
+    const step = async (id, due, fn) => {
+      if (me?.id !== user || !steps[id] || (fqAutoRetry[id] || 0) > Date.now() || !due()) return;
+      fqAutoStep = id;
+      fqKey = ''; farmQuickSync();
+      try { delete fqAutoErr[id]; await fn(); }
+      catch (e) { console.error('farm auto', id, e); fqAutoBackoff(id, fmErr(e)); }
+      finally { fqAutoStep = null; }
+    };
+    await step('harvest', () => fqReadyKeys().length, async () => {
+      const n = await fqDoHarvest();
+      if (n) { out.push('🧺 ' + n); fqAutoSellAt = 0; }
+    });
+    if ((steps.orders || steps.sell) && typeof loadFarmOrders === 'function'
+        && (!fwOrders || fwOrders.error || Date.now() - fwOrdersAt > FQ_AUTO_RELOAD_MS)) await loadFarmOrders();
+    await step('orders', () => fqOrderPlan().length, async () => {
+      const r = await fqDoOrders(fqOrderPlan());
+      if (r.ok) out.push('📋 +' + fmtNum(r.coins) + ' 🪙');
+    });
+    // Without the orders we would sell what they need, and without the fair
+    // share there is no full-price limit — so no data means no sale.
+    await step('sell', () => fqInventoryUnits() && Date.now() - fqAutoSellAt > FQ_AUTO_SELL_MS
+        && typeof fwOrders !== 'undefined' && fwOrders && !fwOrders.error, async () => {
+      if (!Number((await refreshFarmFairness())?.fair_share_7d)) { fqAutoBackoff('sell'); return; }
+      fqAutoSellAt = Date.now();
+      const r = await fqDoSell(fqSellPlan({ all: false, keepOrders: true }), false);
+      if (r.sold) out.push('💰 +' + fmtNum(r.net) + ' 🪙');
+    });
+    await step('zen', () => !document.hidden && fqWaterPlan().zen.length, async () => {
+      await gardenPing();   // the gate wants a fresh „page is open" beat
+      const r = await fqDoWater({ zen: fqWaterPlan().zen, nb: [] });
+      if (r.zen) out.push('💧 zen +' + fmtNum(r.zenCoins) + ' 🪙');
+    });
+    if (steps.nb && typeof fwNbRefresh === 'function' && typeof fwNbAt !== 'undefined'
+        && Date.now() - fwNbAt > FQ_AUTO_RELOAD_MS) await fwNbRefresh();
+    await step('nb', () => fqWaterPlan().nb.length, async () => {
+      const r = await fqDoWater({ zen: [], nb: fqWaterPlan().nb });
+      if (r.nb) out.push('🤝 💧 ' + r.nb);
+    });
+    await step('plant', () => fqFreeKeys().length, async () => {
+      const plan = fqPlantPlan(fqPlantMode());
+      if (!plan.length) { fqAutoBackoff('plant'); return; }   // no free card: nothing to retry every tick
+      const n = await fqDoPlant(plan);
+      if (n) out.push('🌱 ' + n);
+    });
+  } finally {
+    fqBusy = false; fqAutoStep = null; fqStatus(''); fqKey = ''; farmQuickSync();
+  }
+  if (out.length && me?.id === user) {
+    fqAutoLast = new Date().toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit' }) + ' — ' + out.join(' · ');
+    showToast('🤖 Auto: ' + out.join(' · '));
+  }
+}
+
+async function fqAutoClick() {
+  if (fqBusy) return;
+  fqBusy = true;
+  const cfg = fqAutoCfg();
+  let mode = fqPlantMode();
+  let yes = false;
+  try {
+    yes = await fqDialog('🤖 Auto-ogródek', rerender => {
+      const check = (checked, label, sub, onChange) => {
+        const box = el('input', { type: 'checkbox' }); box.checked = checked;
+        box.addEventListener('change', () => { onChange(box.checked); rerender(); });
+        return el('label', { className: 'fq-check' }, box, el('span', {}, label, sub ? el('span', { className: 'fq-row-sub' }, sub) : ''));
+      };
+      const nodes = [
+        fqModeToggle([['on', '🤖 Włączony'], ['off', 'Wyłączony']], cfg.on ? 'on' : 'off', v => { cfg.on = v === 'on'; rerender(); }),
+        el('p', { className: 'fq-lead' }, 'Robi zaznaczone rzeczy sam, dopóki gra jest otwarta w przeglądarce — na dowolnej zakładce. Po zamknięciu strony nic się nie dzieje.'),
+        ...FQ_AUTO_STEPS.map(([id, ico, label, sub]) => check(cfg.steps[id], ico + ' ' + label,
+          fqAutoErr[id] ? '⚠️ ' + fqAutoErr[id] + ' — spróbuje ponownie za kilka minut' : sub, v => { cfg.steps[id] = v; })),
+      ];
+      if (cfg.steps.plant) nodes.push(fqModeToggle([['profit', '💰 Najbardziej opłacalne'], ['orders', '📋 Pod zamówienia']], mode, m => { mode = m; rerender(); }));
+      if (fqAutoLast) nodes.push(el('div', { className: 'fq-note' }, 'Ostatnio: ' + fqAutoLast));
+      return { nodes, disabled: cfg.on && !Object.values(cfg.steps).some(Boolean) };
+    }, 'Zapisz');
+  } finally { fqBusy = false; fqKey = ''; farmQuickSync(); }
+  if (!yes) return;
+  fqAutoSave(cfg);
+  fqSetPlantMode(mode);
+  fqAutoRetry = {}; fqAutoErr = {}; fqAutoSellAt = 0;
+  fqKey = ''; farmQuickSync();
+  showToast(cfg.on ? '🤖 Auto-ogródek włączony.' : '🤖 Auto-ogródek wyłączony.');
+  if (cfg.on) fqAutoTick().catch(e => console.error('farm auto', e));
+}
+
+setInterval(() => { fqAutoTick().catch(e => console.error('farm auto', e)); }, FQ_AUTO_TICK_MS);
+
 // ── Bar ─────────────────────────────────────────────────────────────────────
 const FQ_BUTTONS = [
   ['harvest', '🧺', 'Zbierz',   'Zbierz wszystkie dojrzałe rośliny', fqHarvestClick],
@@ -635,6 +801,7 @@ const FQ_BUTTONS = [
   ['water',   '💧', 'Podlej',   'Podlej swój ogród zen i rośliny sąsiadów (dzisiejszy limit)', fqWaterClick],
   ['plant',   '🌱', 'Posadź',   'Posadź na wszystkich wolnych działkach: najbardziej opłacalne albo pod zamówienia', fqPlantClick],
   ['all',     '⚡', 'Wszystko', 'Zbierz → zamówienia → sprzedaj → podlej → posadź, jednym kliknięciem', fqAllClick],
+  ['auto',    '🤖', 'Auto',     'Auto-ogródek: gra sama zbiera, podlewa, sprzedaje i sadzi, dopóki jest otwarta', fqAutoClick],
 ];
 
 // index.html hook: renderFarmPanels(). The host sits right after the field HUD
@@ -648,7 +815,7 @@ function farmQuickRender() {
     const btns = {};
     FQ_BUTTONS.forEach(([id, ico, txt, title, fn]) => {
       const n = el('span', { className: 'fq-n' });
-      const btn = el('button', { className: 'fq-btn' + (id === 'all' ? ' fq-all' : ''), type: 'button', title },
+      const btn = el('button', { className: 'fq-btn' + (id === 'all' ? ' fq-all' : id === 'auto' ? ' fq-auto' : ''), type: 'button', title },
         el('span', { 'aria-hidden': 'true' }, ico), el('span', { className: 'fq-txt' }, txt), n);
       btn.addEventListener('click', fn);
       btns[id] = { btn, n };
@@ -679,11 +846,18 @@ function farmQuickSync(now = Date.now()) {
     plant: fqFreeKeys().length,
   };
   c.all = c.harvest + c.orders + c.water + c.plant + (c.sell ? 1 : 0);
-  const key = [fqBusy, mine > 0 || fmZen.size > 0, c.harvest, c.orders, c.sell, c.water, c.plant].join('|');
+  const auto = !!me && fqAutoCfg().on;
+  const key = [fqBusy, auto, mine > 0 || fmZen.size > 0, c.harvest, c.orders, c.sell, c.water, c.plant].join('|');
   if (key === fqKey) return;
   fqKey = key;
   fqRefs.host.classList.toggle('hidden', !me || (mine === 0 && ![...fmZen.values()].some(g => g.user_id === me.id)));
   Object.entries(fqRefs.btns).forEach(([id, r]) => {
+    if (id === 'auto') {
+      r.btn.disabled = fqBusy;
+      r.btn.classList.toggle('on', auto);
+      r.btn.setAttribute('aria-pressed', auto ? 'true' : 'false');
+      return;
+    }
     const n = c[id] || 0;
     r.btn.disabled = fqBusy || n === 0;
     r.n.textContent = id === 'all' || n === 0 ? '' : (id === 'sell' && n > 999 ? '999+' : String(n));

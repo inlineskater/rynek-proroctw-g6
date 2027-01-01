@@ -14985,6 +14985,17 @@ let sidePeopleLoaded = 0;
 let sidePeopleLoading = false;
 let sidePeopleColumn = true;                // false once profiles.last_active_at is known missing
 let puPeerId = null;                        // player whose window is open
+let sideSeen = {};                          // user_id → last time the app was open (chat_presence.last_seen)
+
+// „w sieci" counts me too (chatOnline deliberately holds only the others), and
+// only people on the list — so the header always agrees with the green dots.
+function sideIsOnline(id) { return id === me?.id || chatOnline.has(id); }
+function sideOnlineCount() { return sidePeople.filter(p => sideIsOnline(p.id)).length; }
+// When a player was last really here. NOT profiles.last_active_at, except for
+// someone who predates the chat: that column is also stamped by automatic
+// payouts (daily interest, bond coupons), which showed people gone for months
+// as „3 h temu" every morning.
+function sideWhen(p) { return sideIsOnline(p.id) ? 'teraz' : p.lastAt ? relTime(p.lastAt) : '—'; }
 
 // The one roster loader: it owns sidePeople (everyone, for the Biuro list) AND
 // chatRoster (everyone but me, the whisperable set), so there is a single
@@ -15015,6 +15026,9 @@ async function sideLoadPeople(force) {
     }
 
     if (!rows.length) return;                     // a failed read must not empty the rail
+    const { data: seen } = await sb.from('chat_presence').select('user_id,last_seen');
+    (seen || []).forEach(r => { if (r.last_seen) sideSeen[r.user_id] = r.last_seen; });
+    rows.forEach(p => { p.lastAt = sideSeen[p.id] || p.lastAt; });
     rows.forEach(p => { if (p.lastAt) sidePeopleLast[p.id] = p.lastAt; });
     sidePeople = rows;
     chatRoster = rows.filter(p => p.id !== me.id);
@@ -15046,35 +15060,37 @@ function sideShowcaseBadge(uid) {
     farmIcon(farmNftIconFor(c.species, c.serial_no, c.emoji))) : '';
 }
 
-// Sorted by last activity, newest first; anyone with no recorded activity sinks
-// to the bottom in nick order. Online state only colours the row — it is not the
-// sort key, or the list would reshuffle every time someone opened a tab.
+// Whoever is online first, then by when they were last here; anyone never seen
+// sinks to the bottom in nick order.
 function sideRenderPeople() {
   const box = document.getElementById('side-people');
   if (!box || !me?.id) return;
   const meta = document.getElementById('side-people-meta');
-  if (meta) setText(meta, sidePeople.length ? chatOnline.size + '/' + sidePeople.length + ' w sieci' : '');
+  if (meta) setText(meta, sidePeople.length ? sideOnlineCount() + '/' + sidePeople.length + ' w sieci' : '');
   if (!sidePeople.length) {
     box.replaceChildren(el('div', { className: 'side-empty' }, 'Brak graczy.'));
     return;
   }
   const sorted = [...sidePeople].sort((a, b) => {
+    const oa = sideIsOnline(a.id), ob = sideIsOnline(b.id);
+    if (oa !== ob) return oa ? -1 : 1;
+    if (oa) return a.nick.localeCompare(b.nick, 'pl');
     if (!!a.lastAt !== !!b.lastAt) return a.lastAt ? -1 : 1;
     if (a.lastAt && b.lastAt) return new Date(b.lastAt) - new Date(a.lastAt);
     return a.nick.localeCompare(b.nick, 'pl');
   });
   box.replaceChildren(...sorted.map(p => {
-    const online = chatOnline.has(p.id) || p.id === me.id;
+    const online = sideIsOnline(p.id);
     const unread = chatUnread[p.id] || 0;
     const row = el('button', {
       className: 'side-person' + (online ? ' is-online' : ''),
       'data-peer': p.id,
-      title: p.lastAt ? 'Ostatnia aktywność: ' + fmtDateTime(p.lastAt) : 'Brak aktywności',
+      title: online ? 'Teraz w sieci' : p.lastAt ? 'Ostatnio w sieci: ' + fmtDateTime(p.lastAt) : 'Jeszcze nie był w sieci',
     },
       el('span', { className: 'chat-dot' + (online ? ' on' : '') }),
       sideShowcaseBadge(p.id),
       el('span', { className: 'side-person-nick' }, p.nick),
-      el('span', { className: 'side-person-when' }, p.lastAt ? relTime(p.lastAt) : '—'));
+      el('span', { className: 'side-person-when' }, sideWhen(p)));
     if (p.id === me.id) row.querySelector('.side-person-nick').append(el('span', { className: 'side-person-me' }, ' · Ty'));
     if (unread) row.appendChild(el('span', { className: 'chat-unread-total' }, String(unread)));
     row.addEventListener('click', () => openPlayerWindow(p.id));
@@ -15137,12 +15153,11 @@ async function openPlayerWindow(userId) {
 
   setText(document.getElementById('pu-title'), nick);
   const meta = document.getElementById('pu-meta');
-  const online = chatOnline.has(userId) || isMe;
+  const online = sideIsOnline(userId);
   meta.replaceChildren(
     el('span', { className: 'chat-dot' + (online ? ' on' : '') }),
-    el('span', {}, online ? 'w sieci' : 'offline'),
-    el('span', {}, '·'),
-    el('span', {}, person?.lastAt ? 'ostatnio ' + relTime(person.lastAt) : 'brak aktywności'));
+    el('span', {}, online ? 'w sieci' : 'offline'));
+  if (!online) meta.append(el('span', {}, '·'), el('span', {}, person?.lastAt ? 'ostatnio ' + relTime(person.lastAt) : 'brak aktywności'));
   const card = sideShowcase.get(userId);
   if (card) meta.append(el('span', {}, '·'), sideShowcaseBadge(userId), el('span', {}, (card.nft_name || '') + ' — ' + card.name + ' #' + card.serial_no));
   // 🏛️ Spichlerz title (supabase/farm-granary.sql). Fire-and-forget: a missing
@@ -15262,7 +15277,7 @@ async function initChat() {
 
   // Current online set (silent — no login toasts for who was already here).
   const { data: pres } = await sb.from('chat_presence').select('user_id,online');
-  chatOnline = new Set((pres || []).filter(r => r.online).map(r => r.user_id));
+  chatOnline = new Set((pres || []).filter(r => r.online && r.user_id !== me.id).map(r => r.user_id));
 
   await Promise.all([chatLoadRoom(), chatLoadUnread()]);
 
@@ -15380,7 +15395,7 @@ function chatRenderThread() {
 function chatRenderRoster() { sideRenderPeople(); }
 
 function chatRenderOnlineCount() {
-  const n = chatOnline.size;
+  const n = sideOnlineCount();
   const label = document.getElementById('chat-online-count');
   if (label) label.textContent = n + ' w sieci';
 }
@@ -15515,6 +15530,8 @@ function chatOnPresence(row) {
   if (row.online === wasOnline) return;   // last_seen-only heartbeat tick — ignore
 
   if (row.online) chatOnline.add(row.user_id); else chatOnline.delete(row.user_id);
+  const person = sidePeople.find(p => p.id === row.user_id);
+  if (person && row.last_seen) person.lastAt = sideSeen[row.user_id] = row.last_seen;
   chatRenderOnlineCount();
   chatRenderRoster();
   if (chatView === 'thread' && chatPeerId === row.user_id) chatRenderThread();
@@ -15544,13 +15561,17 @@ async function chatHeartbeatPing() {
   try {
     const { data } = await sb.rpc('chat_heartbeat');
     if (data?.online) chatReconcileOnline(data.online);
+    // Keeps the „x min temu" labels moving; skipped while a row has keyboard focus.
+    if (!document.getElementById('side-people')?.contains(document.activeElement)) sideRenderPeople();
   } catch (e) {}
 }
 
 // Silent reconcile against the server's authoritative online list — catches any
 // transition realtime dropped, without firing (possibly stale) toasts.
 function chatReconcileOnline(list) {
-  const next = new Set(list.filter(id => id !== me.id));
+  const next = new Set(list.filter(id => id !== me?.id));
+  // Gone without a realtime notice: this moment is the best „last seen" we have.
+  sidePeople.forEach(p => { if (chatOnline.has(p.id) && !next.has(p.id)) p.lastAt = sideSeen[p.id] = new Date().toISOString(); });
   let changed = next.size !== chatOnline.size;
   if (!changed) for (const id of next) if (!chatOnline.has(id)) { changed = true; break; }
   if (!changed) return;
@@ -15629,7 +15650,7 @@ function resetChatState() {
   stopChatHeartbeat();
   chatRoomUnread = 0;
   closePlayerWindow();
-  sidePeople = []; sidePeopleLast = {}; sidePeopleLoaded = 0; sidePeopleColumn = true;
+  sidePeople = []; sidePeopleLast = {}; sideSeen = {}; sidePeopleLoaded = 0; sidePeopleColumn = true;
   const people = document.getElementById('side-people');
   if (people) people.replaceChildren();
   chatReady = false; chatView = 'room'; chatPeerId = null;
@@ -28741,7 +28762,7 @@ function farmTileActionMatches(action, tile) {
   return !tile || !tile.planted_species;
 }
 
-function beginFarmTileAction(x, y, kind, species, btn) {
+function beginFarmTileAction(x, y, kind, species, btn, quiet) {
   const key = x + ',' + y;
   if (fmPendingTileActions.has(key)) return null;
   const action = { token: ++fmTileActionSeq, kind, species: species || null };
@@ -28753,7 +28774,7 @@ function beginFarmTileAction(x, y, kind, species, btn) {
   }
   // The board itself becomes the progress surface. Closing the heavy picker
   // immediately makes the tap visible even on a high-latency mobile connection.
-  closeFarmModal();
+  if (!quiet) closeFarmModal();
   patchFarmTileViews(x, y);
   return action;
 }
@@ -28785,8 +28806,9 @@ function reopenFarmTileAfterActionError(x, y) {
   });
 }
 
-async function plantCrop(x, y, species, instanceId, btn) {
-  const action = beginFarmTileAction(x, y, 'plant', species, btn);
+// `quiet` (🤖 Auto in tabs/farm-quick.js): no toasts, and never opens or closes a window.
+async function plantCrop(x, y, species, instanceId, btn, quiet) {
+  const action = beginFarmTileAction(x, y, 'plant', species, btn, quiet);
   if (!action) return false;
   let data, error;
   try {
@@ -28795,6 +28817,7 @@ async function plantCrop(x, y, species, instanceId, btn) {
   if (!error && !data) error = new Error('Brak odpowiedzi serwera.');
   if (error) {
     finishFarmTileAction(x, y, action);
+    if (quiet) { console.warn('farm auto', x, y, error); return false; }
     showToast('❌ ' + fmErr(error));
     reopenFarmTileAfterActionError(x, y);
     return false;
@@ -28809,12 +28832,12 @@ async function plantCrop(x, y, species, instanceId, btn) {
   fmTiles.set(x + ',' + y, tile);
   rememberFarmTileAction(x, y, action);
   finishFarmTileAction(x, y, action);
-  showToast('🌱 Zasadzono ' + (fmDefs.get(species)?.name || species) + '!');
+  if (!quiet) showToast('🌱 Zasadzono ' + (fmDefs.get(species)?.name || species) + '!');
   return true;
 }
 
-async function harvestCrop(x, y, btn) {
-  const action = beginFarmTileAction(x, y, 'harvest', null, btn);
+async function harvestCrop(x, y, btn, quiet) {
+  const action = beginFarmTileAction(x, y, 'harvest', null, btn, quiet);
   if (!action) return false;
   let data, error;
   try {
@@ -28823,6 +28846,7 @@ async function harvestCrop(x, y, btn) {
   if (!error && !data) error = new Error('Brak odpowiedzi serwera.');
   if (error) {
     finishFarmTileAction(x, y, action);
+    if (quiet) { console.warn('farm auto', x, y, error); return false; }
     showToast('❌ ' + fmErr(error));
     reopenFarmTileAfterActionError(x, y);
     return false;
@@ -28831,7 +28855,7 @@ async function harvestCrop(x, y, btn) {
   if (tile) { tile.planted_species = null; tile.planted_level = null; tile.planted_at = null; tile.ready_at = null; tile.planted_instance_id = null; }
   rememberFarmTileAction(x, y, action);
   finishFarmTileAction(x, y, action);
-  showToast('🧺 Zebrano ' + data.harvested + '× ' + (fmDefs.get(data.crop_type)?.name || data.crop_type) + '!');
+  if (!quiet) showToast('🧺 Zebrano ' + data.harvested + '× ' + (fmDefs.get(data.crop_type)?.name || data.crop_type) + '!');
   // The tile is already confirmed and visible. Inventory lots, rot timers and
   // Mój Majątek reconcile in the background instead of adding a second RTT to
   // the perceived harvest latency.
