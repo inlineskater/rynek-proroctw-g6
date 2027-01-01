@@ -626,7 +626,7 @@
        tab bar (icon over a short label), instead of pills wrapping to 2–3 lines.
        Dropdowns still open as the full-width sheet above. */
     @media (max-width: 600px) {
-      .nav-tabs { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 2px; padding: 4px 4px; }
+      .nav-tabs { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2px; padding: 4px 4px; }
       .nav-tabs > .nav-tab, .nav-tabs > .nav-group > .nav-group-btn { width: 100%; flex-direction: column; justify-content: center; gap: 2px;
         min-height: 46px; padding: 5px 1px 4px; font-size: 10.5px; line-height: 1.1; }
       .nav-tabs > .nav-tab { display: flex; align-items: center; }
@@ -8903,7 +8903,6 @@
           <button class="nav-menu-item" id="wallet-btn">💼 Portfel</button>
           <button class="nav-menu-item" id="activity-btn">📋 Aktywność</button>
           <button class="nav-menu-item hidden" id="documents-btn">📄 Moje Dokumenty</button>
-          <button class="nav-menu-item" id="report-bug-btn">🐞 Zgłoś błąd</button>
           <div class="nav-menu-divider"></div>
           <button class="nav-menu-item nav-menu-danger" id="logout-btn">🚪 Wyloguj</button>
         </div>
@@ -8942,15 +8941,6 @@
       </div>
     </div>
     <button class="nav-tab" data-tab="bank"><span class="nav-ic">🏦</span> <span class="nav-lbl">Bank G6</span></button>
-    <!-- Głos Biura: two tabs, one nav slot (2026-10-29 declutter — two separate
-         „Nowość" tabs were the loudest thing in the bar). -->
-    <div class="nav-group" data-group="community">
-      <button class="nav-group-btn"><span class="nav-ic">🗳️</span> <span class="nav-lbl">Głos Biura</span> <span class="nav-new-badge">Nowość</span> <span class="nav-chevron">▾</span></button>
-      <div class="nav-dropdown">
-        <button class="nav-tab" data-tab="community">💡 Pomysły <span class="nav-new-badge">Nowość</span></button>
-        <button class="nav-tab" data-tab="bugs">🐞 Zgłoszenia błędów <span class="nav-new-badge">Nowość</span></button>
-      </div>
-    </div>
     <button class="nav-tab" data-tab="leaderboard"><span class="nav-ic">📈</span> <span class="nav-lbl">Statystyki</span></button>
     <button class="nav-tab" data-tab="bug-jumper-test" id="nav-bug-jumper-test" style="display:none">🧪 Bug Test</button>
     <button class="nav-tab" data-tab="invoice-horde-test" id="nav-invoice-horde-test" style="display:none">🧪 Tickety Test</button>
@@ -9099,24 +9089,6 @@
   <div id="tab-archive" class="hidden">
     <main>
       <div id="archive-body">
-        <div class="loading-center"><div class="spinner"></div></div>
-      </div>
-    </main>
-  </div>
-
-  <!-- 🗳️ Pomysły (Głos Biura) — ideas and votes; rendered by tabs/community.js. -->
-  <div id="tab-community" class="hidden">
-    <main>
-      <div id="community-body">
-        <div class="loading-center"><div class="spinner"></div></div>
-      </div>
-    </main>
-  </div>
-
-  <!-- 🐞 Zgłoszenia — bug tickets; the same tabs/community.js module renders it. -->
-  <div id="tab-bugs" class="hidden">
-    <main>
-      <div id="bugs-body">
         <div class="loading-center"><div class="spinner"></div></div>
       </div>
     </main>
@@ -12418,7 +12390,6 @@ const TAB_MODULES = {
   farmnft:     'tabs/farm-nft.js',   // not a tab: NFT cards, calendar, merge, breeding, explorer
   farmquick:   'tabs/farm-quick.js', // not a tab: Ogródek quick actions (harvest/orders/sell/water/plant all)
   archive:     'tabs/archive.js',    // 📦 Archiwum: read-only history of ARCHIVED_TABS
-  community:   'tabs/community.js',  // 🗳️ Pomysły AND 🐞 Zgłoszenia — one module, two tabs (like plinko)
 };
 const _tabModulePromises = {};
 let _tabActivationId = 0;
@@ -12503,8 +12474,6 @@ function stopPokerClock() {}
 function stopPlinkoAnimation() {}
 function stopWheelAnimation() {}
 function stopBankTimer() {}
-// Overwritten by tabs/community.js; the realtime handler calls it unconditionally.
-function communityOnChange() {}
 function stopLotteryAnimation() {}
 function stopShopTimer() {}
 // Overwritten by tabs/hilo.js. switchTab() calls it unconditionally, so it has
@@ -13883,8 +13852,6 @@ function switchTab(tab) {
   const tCr = document.getElementById('tab-crash');
   const tWl = document.getElementById('tab-wheel');
   const tBk = document.getElementById('tab-bank');
-  const tCo = document.getElementById('tab-community');
-  const tBg = document.getElementById('tab-bugs');
   const tAr = document.getElementById('tab-archive');
   const tHl = document.getElementById('tab-hilo');
   const tTw = document.getElementById('tab-tower');
@@ -13902,8 +13869,6 @@ function switchTab(tab) {
   hide(tCr);
   hide(tWl);
   hide(tBk);
-  hide(tCo);
-  hide(tBg);
   hide(tAr);
   hide(tHl);
   hide(tTw);
@@ -13972,14 +13937,6 @@ function switchTab(tab) {
     hide(tM); hide(tL); hide(tP); hide(tR); hide(tSl); hide(tWb); hide(tS); hide(tG);
     show(tAr);
     withTabModule('archive', () => loadArchive(), 'archive');
-  } else if (tab === 'community') {
-    hide(tM); hide(tL); hide(tP); hide(tR); hide(tSl); hide(tWb); hide(tS); hide(tG);
-    show(tCo);
-    withTabModule('community', () => loadCommunity(), 'community');
-  } else if (tab === 'bugs') {
-    hide(tM); hide(tL); hide(tP); hide(tR); hide(tSl); hide(tWb); hide(tS); hide(tG);
-    show(tBg);
-    withTabModule('community', () => loadCommunity(), 'bugs');
   } else if (tab === 'bank') {
     hide(tM); hide(tL); hide(tP); hide(tR); hide(tSl); hide(tWb); hide(tS); hide(tG);
     show(tBk);
@@ -14797,10 +14754,6 @@ function setupRealtime() {
       // while they watch, and a completion has to reveal the new plots at once.
       refreshOfficeGoal();
     })
-    // 🗳️ Pomysły / 🐞 Zgłoszenia: every RPC writes a community_log row, and
-    // votes move community_ideas. The module renders only while a tab shows.
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'community_ideas' }, () => communityOnChange())
-    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'community_log' }, () => communityOnChange())
     .on('postgres_changes', { event: '*', schema: 'public', table: 'canvas_pixels' }, (payload) => {
       applyCanvasPixelChange(payload.new);
     })
@@ -15887,12 +15840,6 @@ function openActivityModal() {
 function closeActivityModal() { stopActivityLive(); hide(afOverlay); document.body.style.overflow = ''; }
 
 document.getElementById('activity-btn').addEventListener('click', openActivityModal);
-// 🐞 from any tab: remember where the player was, then open the ticket form.
-document.getElementById('report-bug-btn').addEventListener('click', () => {
-  if (activeTab !== 'bugs') window.communityReportFrom = activeTab;
-  window.communityOpenView = 'report';
-  switchTab('bugs');
-});
 document.getElementById('btn-activity-all').addEventListener('click', openActivityModal);
 document.getElementById('af-close').addEventListener('click', closeActivityModal);
 afOverlay.addEventListener('click', e => { if (e.target === afOverlay) closeActivityModal(); });

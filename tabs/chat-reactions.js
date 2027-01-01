@@ -41,13 +41,9 @@ const CHAT_ANNOUNCEMENTS = {
     cta: '🎰 Zagraj teraz',
   },
   'glos-biura': {
-    title: '🗳️ Nowość: Głos Biura — pomysły i polowanie na błędy',
-    text: '💡 Pomysły: zgłoś do 2 pomysłów tygodniowo i głosuj na cudze. Co poniedziałek pomysł z największą liczbą głosów (min. połowa aktywnych graczy) wygrywa i trafia do gry — autor dostaje 5 000 🪙. '
-      + '🐞 Zgłoszenia błędów: znalazłeś błąd, problem albo exploit? Opisz go (do 5 dziennie). Każde potwierdzone zgłoszenie prawdziwego błędu to 500 🪙 dla pierwszego zgłaszającego. '
-      + 'Wszystko jest jawne — widać głosy, zgłoszenia i werdykty. Uwaga: zmyślone błędy i proszenie o monety kosztują 500 🪙 kary. Znajdziesz to w menu 🗳️ Głos Biura.',
+    title: '🗳️ Głos Biura — pomysły i polowanie na błędy (zakończone)',
+    text: 'Głos Biura został zamknięty 1.01.2027. Dziękujemy za pomysły i zgłoszenia!',
     images: [],
-    tab: 'community',
-    cta: '🗳️ Otwórz Głos Biura',
   },
 };
 let chatFxAdminIds = null;          // Set of admin profile ids, fetched once
@@ -84,7 +80,7 @@ function chatFxAnnCard(code) {
     el('div', { className: 'cfx-ann-tag' }, '📣 Ogłoszenie'),
     el('div', { className: 'cfx-ann-title' }, a.title),
     el('div', { className: 'cfx-ann-text' }, a.text),
-    imgs, btn);
+    imgs, a.tab ? btn : '');   // no tab = the feature is gone
 }
 
 const CHAT_FX_EMOJI = [

@@ -61,6 +61,8 @@
     .fq-total { display: flex; justify-content: space-between; font-weight: 800; font-size: 14px; padding: 2px 8px; }
     .fq-check { display: flex; gap: 8px; align-items: flex-start; font-size: 12.5px; cursor: pointer; }
     .fq-check input { margin-top: 2px; }
+    .fq-check:has(.fq-num) { align-items: center; }
+    .fq-num { width: 96px; padding: 5px 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font: inherit; text-align: right; }
     .fq-note { font-size: 11.5px; color: var(--muted); line-height: 1.45; }
     .fq-empty { padding: 10px; text-align: center; color: var(--muted); font-size: 12.5px; }
     .fq-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 4px; }
@@ -659,20 +661,28 @@ const FQ_AUTO_STEPS = [
   ['zen',     '💧', 'Podlewaj swój ogród zen', 'raz dziennie, gdy masz grę na ekranie'],
   ['nb',      '🤝', 'Podlewaj rośliny sąsiadów', 'do dziennego limitu'],
   ['plant',   '🌱', 'Sadź na wolnych działkach', ''],
+  ['bank',    '🏦', 'Odkładaj wolne monety w Banku', 'lokata, potem obligacje, potem skarbonka — w ramach Twoich limitów'],
 ];
+const FQ_AUTO_BANK_MS = 30 * 60000;    // between looks into the Bank
+const FQ_AUTO_BANK_MIN = 500;          // smallest deposit, mirrors bank_open_deposit()
+const FQ_AUTO_BANK_RESERVE = 5000;     // default „zostaw w portfelu"
 let fqAutoStep = null;         // step Auto is running now; null = a person clicked
 let fqAutoRetry = {};          // step → ms before which it is not tried again
 let fqAutoErr = {};            // step → last error text
 let fqAutoLast = '';           // what the last run did
-let fqAutoLoadAt = 0, fqAutoSellAt = 0, fqAutoUser = null;
+let fqAutoLoadAt = 0, fqAutoSellAt = 0, fqAutoBankAt = 0, fqAutoUser = null;
 
 function fqAutoKey() { return 'rp_fq_auto_' + (me?.id || ''); }
 function fqAutoCfg() {
   let c = null;
   try { c = JSON.parse(localStorage.getItem(fqAutoKey())); } catch (_e) { /* defaults below */ }
   const steps = {};
-  FQ_AUTO_STEPS.forEach(([id]) => { steps[id] = c?.steps?.[id] !== false; });
-  return { on: c?.on === true, steps };
+  // Everything starts ticked except the Bank: that one locks coins away for
+  // weeks, so it is always the player's own tick.
+  FQ_AUTO_STEPS.forEach(([id]) => { steps[id] = id === 'bank' ? c?.steps?.bank === true : c?.steps?.[id] !== false; });
+  const reserve = Number(c?.reserve ?? FQ_AUTO_BANK_RESERVE);
+  return { on: c?.on === true, steps, term: [7, 14, 30].includes(c?.term) ? c.term : 30,
+           reserve: Number.isFinite(reserve) ? Math.max(0, Math.floor(reserve)) : FQ_AUTO_BANK_RESERVE };
 }
 function fqAutoSave(cfg) {
   try { localStorage.setItem(fqAutoKey(), JSON.stringify(cfg)); } catch (_e) { /* per-device convenience only */ }
@@ -682,10 +692,55 @@ function fqAutoBackoff(step, text) {
   if (text) { fqAutoErr[step] = text; fqAutoLoadAt = 0; }   // our copy may be stale: re-read before the next try
 }
 
+// 🏦 Everything above the reserve goes, best daily rate first, into: a lokata
+// (30 days = 1%/day), this week's bonds (0,8%/day), the skarbonka (0,6%/day).
+// Nothing is ever closed here: a matured lokata or bond is paid back by the
+// server itself (bank_settle_due, which bank_state() runs), so the next look
+// simply reinvests it. Returns the coins put away.
+async function fqDoBank(cfg) {
+  const { data: st, error } = await sb.rpc('bank_state');
+  if (error) { fqFail('Bank: ' + fmErr(error)); return 0; }
+  const setCoins = n => { if (me && n != null) { me.coins = Number(n); setText(headerCoins, me.coins); } };
+  setCoins(st.coins);
+  let moved = 0;
+  const spare = () => Math.floor(Number(me?.coins || 0) - cfg.reserve);
+  const put = async (fn, args, cost) => {
+    fqStatus('🏦 Odkładam w Banku…');
+    const { data, error: err } = await sb.rpc(fn, args);
+    if (err) { fqFail('Bank odrzucił wpłatę'); console.warn('farm auto bank', fn, err); return false; }
+    setCoins(data?.coins_left);
+    moved += cost;
+    return true;
+  };
+  const caps = st.caps || {};
+  const lok = Math.min(spare(), Number(caps.lokata_max || 0) - Number(caps.lokata_open || 0));
+  if (lok >= FQ_AUTO_BANK_MIN
+      && !await put('bank_open_deposit', { p_product: 'lokata', p_amount: lok, p_term_days: cfg.term }, lok)) return moved;
+
+  const ser = st.series;
+  if (ser && Number(ser.price) > 0) {
+    const left = Number(ser.edition_size) - Number(ser.sold);
+    let qty = Math.min(10, left, ser.open_to_all ? left : Number(ser.per_user || 1) - Number(ser.mine || 0),
+      Math.floor(spare() / Number(ser.price)));
+    // Pierścień/Sygnet pays 2%/day on cash + deposits up to its cap, and bonds
+    // do not count towards that — so a bond must not pull the base below it.
+    if (st.signet?.owned || st.signet?.better) {
+      const base = Number(me.coins) + Number(caps.lokata_open || 0) + Number(caps.piggy_open || 0) + moved;
+      qty = st.signet.cap == null ? 0 : Math.min(qty, Math.floor((base - Number(st.signet.cap)) / Number(ser.price)));
+    }
+    if (qty > 0 && !await put('bank_buy_bond', { p_qty: qty }, qty * Number(ser.price))) return moved;
+  }
+
+  const pig = Math.min(spare(), Number(caps.piggy_max || 0) - Number(caps.piggy_open || 0));
+  if (pig >= FQ_AUTO_BANK_MIN) await put('bank_open_deposit', { p_product: 'skarbonka', p_amount: pig, p_term_days: null }, pig);
+  if (moved) invalidateFarmAssetBreakdown();
+  return moved;
+}
+
 async function fqAutoTick() {
   if (!me || fqBusy) return;
   if (fqAutoUser !== me.id) {
-    fqAutoUser = me.id; fqAutoRetry = {}; fqAutoErr = {}; fqAutoLast = ''; fqAutoSellAt = 0; fqAutoLoadAt = 0;
+    fqAutoUser = me.id; fqAutoRetry = {}; fqAutoErr = {}; fqAutoLast = ''; fqAutoSellAt = 0; fqAutoBankAt = 0; fqAutoLoadAt = 0;
   }
   if (!fqAutoCfg().on) return;
   // Never under an open window: the numbers in it would change while being read.
@@ -704,7 +759,8 @@ async function fqAutoRun() {
   const out = [];
   try {
     if (stale) { fqAutoLoadAt = Date.now(); await loadFarm(); }
-    const { steps } = fqAutoCfg();
+    const cfg = fqAutoCfg();
+    const { steps } = cfg;
     const step = async (id, due, fn) => {
       if (me?.id !== user || !steps[id] || (fqAutoRetry[id] || 0) > Date.now() || !due()) return;
       fqAutoStep = id;
@@ -749,6 +805,15 @@ async function fqAutoRun() {
       const n = await fqDoPlant(plan);
       if (n) out.push('🌱 ' + n);
     });
+    // Last, so it only ever moves what the farm did not need. Not while the Bank
+    // tab is open (its numbers would change mid-decision), and not with land-tax
+    // debt, whose 10%/day costs more than any product earns.
+    await step('bank', () => activeTab !== 'bank' && Date.now() - fqAutoBankAt > FQ_AUTO_BANK_MS
+        && !(Number(fmTax?.debt || 0) > 0), async () => {
+      fqAutoBankAt = Date.now();
+      const n = await fqDoBank(cfg);
+      if (n) out.push('🏦 odłożone ' + fmtNum(n) + ' 🪙');
+    });
   } finally {
     fqBusy = false; fqAutoStep = null; fqStatus(''); fqKey = ''; farmQuickSync();
   }
@@ -778,6 +843,15 @@ async function fqAutoClick() {
           fqAutoErr[id] ? '⚠️ ' + fqAutoErr[id] + ' — spróbuje ponownie za kilka minut' : sub, v => { cfg.steps[id] = v; })),
       ];
       if (cfg.steps.plant) nodes.push(fqModeToggle([['profit', '💰 Najbardziej opłacalne'], ['orders', '📋 Pod zamówienia']], mode, m => { mode = m; rerender(); }));
+      if (cfg.steps.bank) {
+        const keep = el('input', { type: 'number', min: '0', step: '500', inputmode: 'numeric', className: 'fq-num' });
+        keep.value = String(cfg.reserve);
+        keep.addEventListener('input', () => { cfg.reserve = Math.max(0, Math.floor(Number(keep.value) || 0)); });
+        nodes.push(
+          el('label', { className: 'fq-check' }, el('span', {}, '🏦 Zawsze zostaw w portfelu'), keep, el('span', {}, '🪙')),
+          fqModeToggle([[7, 'Lokata 7 dni · +5%'], [14, '14 dni · +12%'], [30, '30 dni · +30%']], cfg.term, d => { cfg.term = d; rerender(); }),
+          el('div', { className: 'fq-note' }, 'Lokata i obligacje zamrażają monety do końca okresu (zerwana lokata oddaje wpłatę bez odsetek). Po terminie pieniądze wracają same i Auto odkłada je od nowa. Zagląda do Banku co ok. 30 minut. Kredytów nie bierze.'));
+      }
       if (fqAutoLast) nodes.push(el('div', { className: 'fq-note' }, 'Ostatnio: ' + fqAutoLast));
       return { nodes, disabled: cfg.on && !Object.values(cfg.steps).some(Boolean) };
     }, 'Zapisz');
@@ -785,7 +859,7 @@ async function fqAutoClick() {
   if (!yes) return;
   fqAutoSave(cfg);
   fqSetPlantMode(mode);
-  fqAutoRetry = {}; fqAutoErr = {}; fqAutoSellAt = 0;
+  fqAutoRetry = {}; fqAutoErr = {}; fqAutoSellAt = 0; fqAutoBankAt = 0;
   fqKey = ''; farmQuickSync();
   showToast(cfg.on ? '🤖 Auto-ogródek włączony.' : '🤖 Auto-ogródek wyłączony.');
   if (cfg.on) fqAutoTick().catch(e => console.error('farm auto', e));
@@ -801,7 +875,7 @@ const FQ_BUTTONS = [
   ['water',   '💧', 'Podlej',   'Podlej swój ogród zen i rośliny sąsiadów (dzisiejszy limit)', fqWaterClick],
   ['plant',   '🌱', 'Posadź',   'Posadź na wszystkich wolnych działkach: najbardziej opłacalne albo pod zamówienia', fqPlantClick],
   ['all',     '⚡', 'Wszystko', 'Zbierz → zamówienia → sprzedaj → podlej → posadź, jednym kliknięciem', fqAllClick],
-  ['auto',    '🤖', 'Auto',     'Auto-ogródek: gra sama zbiera, podlewa, sprzedaje i sadzi, dopóki jest otwarta', fqAutoClick],
+  ['auto',    '🤖', 'Auto',     'Auto-ogródek: gra sama zbiera, podlewa, sprzedaje, sadzi i odkłada w Banku, dopóki jest otwarta', fqAutoClick],
 ];
 
 // index.html hook: renderFarmPanels(). The host sits right after the field HUD
